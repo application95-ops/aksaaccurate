@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0B5FCC">
+<title>Aksa</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}
+#off{display:none;padding:32px;text-align:center;font:16px system-ui}</style>
+</head>
+<body>
+<!-- Ganti URL di bawah dengan URL deployment Apps Script (berakhiran /exec) -->
+<iframe src="https://script.google.com/macros/s/AKfycbxGBEQIJOzfPSuWEWuLyVPUBn690ebLOlqGChuyMt3iKI7ghEdZ4ne_WqvRlKuj0sS-7g/exec" title="Aksa"></iframe>
+<div id="off">Tidak ada koneksi internet. Sambungkan internet untuk memakai Aksa.</div>
+<script>
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+function cek() {
+  document.querySelector('iframe').style.display = navigator.onLine ? 'block' : 'none';
+  document.getElementById('off').style.display = navigator.onLine ? 'none' : 'block';
+}
+addEventListener('online', cek);
+addEventListener('offline', cek);
+cek();
+</script>
+</body>
+</html>
