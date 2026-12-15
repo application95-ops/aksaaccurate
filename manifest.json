@@ -4,10 +4,13 @@
   "short_name": "Aksa",
   "description": "Aplikasi Aksa untuk membantu pengelolaan transaksi dan administrasi.",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#F2F6FC",
   "theme_color": "#0B5FCC",
+  "lang": "id",
+  "categories": ["business", "finance", "productivity"],
   "icons": [
     {
       "src": "icon-192.png",
