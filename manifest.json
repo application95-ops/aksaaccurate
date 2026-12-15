@@ -1,7 +1,9 @@
 
 {
+  "id": "./",
   "name": "Aksa",
   "short_name": "Aksa",
+  "description": "Aplikasi Aksa untuk membantu pengelolaan transaksi dan administrasi.",
   "start_url": "./",
   "display": "standalone",
   "orientation": "portrait",
