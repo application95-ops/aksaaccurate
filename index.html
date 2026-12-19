@@ -8,22 +8,221 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
-<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}
-#off{display:none;padding:32px;text-align:center;font:16px system-ui}</style>
+<style>
+html,body{margin:0;height:100%}
+iframe#app{border:0;width:100%;height:100%;display:block}
+#off{display:none;padding:32px;text-align:center;font:16px system-ui}
+/* scanner kamera (berjalan di halaman induk supaya izin kamera bisa muncul) */
+#scanner{position:fixed;inset:0;z-index:99;background:#000;color:#fff;font:15px system-ui,sans-serif}
+#scanner[hidden]{display:none}
+#scanVideo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#scanner .bingkai{position:absolute;left:8%;right:8%;top:32%;height:22%;border:3px solid #5CB3FF;border-radius:14px;box-shadow:0 0 0 100vmax #00000066;pointer-events:none}
+#scanner.mati .bingkai{display:none}
+#scanInfo{position:absolute;left:12px;right:12px;top:calc(env(safe-area-inset-top,0px) + 14px);background:#000b;padding:10px 12px;border-radius:12px;text-align:center;font-weight:700;line-height:1.4}
+#scanInfo.ok{background:#0A7A3B}
+#scanInfo.gagal{background:#B3202A}
+.scanAksi{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);display:flex;justify-content:center;gap:10px;flex-wrap:wrap;padding:0 12px}
+.scanAksi button{height:46px;padding:0 20px;border:0;border-radius:12px;font:700 15px system-ui,sans-serif;background:#fff;color:#0B5FCC}
+.scanAksi button.p{background:#0B5FCC;color:#fff}
+</style>
 </head>
 <body>
 <!-- Ganti URL di bawah dengan URL deployment Apps Script (berakhiran /exec) -->
-<iframe src="https://script.google.com/macros/s/AKfycbxGBEQIJOzfPSuWEWuLyVPUBn690ebLOlqGChuyMt3iKI7ghEdZ4ne_WqvRlKuj0sS-7g/exec" title="Aksa" allow="camera *; fullscreen *"></iframe>
+<iframe id="app" src="https://script.google.com/macros/s/AKfycbxGBEQIJOzfPSuWEWuLyVPUBn690ebLOlqGChuyMt3iKI7ghEdZ4ne_WqvRlKuj0sS-7g/exec" title="Aksa" allow="camera *; fullscreen *"></iframe>
 <div id="off">Tidak ada koneksi internet. Sambungkan internet untuk memakai Aksa.</div>
+
+<div id="scanner" hidden>
+  <video id="scanVideo" playsinline muted></video>
+  <div class="bingkai"></div>
+  <div id="scanInfo"></div>
+  <div class="scanAksi">
+    <button id="scanLampu" hidden>Lampu</button>
+    <button id="scanFotoBtn">Foto barcode</button>
+    <button class="p" id="scanTutup">Tutup</button>
+  </div>
+  <input id="scanFile" type="file" accept="image/*" capture="environment" hidden>
+</div>
+
 <script>
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 function cek() {
-  document.querySelector('iframe').style.display = navigator.onLine ? 'block' : 'none';
+  document.getElementById('app').style.display = navigator.onLine ? 'block' : 'none';
   document.getElementById('off').style.display = navigator.onLine ? 'none' : 'block';
 }
 addEventListener('online', cek);
 addEventListener('offline', cek);
 cek();
+
+// ===== SCANNER BARCODE (halaman induk) =====
+// Aplikasi Apps Script berada di iframe bersarang yang tidak boleh memakai kamera.
+// Maka kamera dibuka di sini, hasil bacaan dikirim ke aplikasi lewat postMessage.
+const $ = id => document.getElementById(id);
+const FORMAT_SCAN = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'codabar', 'qr_code'];
+const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+let sumber = null;                       // jendela aplikasi yang meminta scan
+let stream = null, jalan = false, det = null, zx = null, hint = null, lampuOn = false, audio = null;
+
+function bip(ok) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = ok ? 1200 : 300; g.gain.value = .15;
+    o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + (ok ? .12 : .35));
+  } catch (e) {}
+  try { if (navigator.vibrate) navigator.vibrate(ok ? 60 : [80, 60, 80]); } catch (e) {}
+}
+function info(t, kelas) { $('scanInfo').textContent = t; $('scanInfo').className = kelas || ''; }
+function kirim(jenis, isi) {
+  try { if (sumber) sumber.postMessage(Object.assign({aksaScan: jenis}, isi || {}), '*'); } catch (e) {}
+}
+function muatZxing() {
+  if (window.ZXing) return Promise.resolve();
+  return new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = ZXING_URL; s.onload = ok;
+    s.onerror = () => no(new Error('Pembaca barcode gagal dimuat. Periksa koneksi internet.'));
+    document.head.appendChild(s);
+  });
+}
+async function siapDecoder() {
+  if (det || zx) return;
+  if (window.BarcodeDetector) {
+    try {
+      const ada = await BarcodeDetector.getSupportedFormats();
+      const fm = FORMAT_SCAN.filter(f => ada.includes(f));
+      if (fm.length) { det = new BarcodeDetector({formats: fm}); return; }
+    } catch (e) {}
+  }
+  await muatZxing();
+  const B = ZXing.BarcodeFormat;
+  hint = new Map();
+  hint.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [B.EAN_13, B.EAN_8, B.UPC_A, B.UPC_E, B.CODE_128, B.CODE_39, B.ITF, B.CODABAR, B.QR_CODE]);
+  hint.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  zx = new ZXing.MultiFormatReader();
+}
+function kanvasDari(src, w, h, maks) {
+  const s = Math.min(1, maks / Math.max(w, h));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(w * s)); cv.height = Math.max(1, Math.round(h * s));
+  cv.getContext('2d', {willReadFrequently: true}).drawImage(src, 0, 0, cv.width, cv.height);
+  return cv;
+}
+function putar90(cv) {
+  const r = document.createElement('canvas');
+  r.width = cv.height; r.height = cv.width;
+  const c = r.getContext('2d');
+  c.translate(r.width, 0); c.rotate(Math.PI / 2); c.drawImage(cv, 0, 0);
+  return r;
+}
+function zxingBaca(cv) {
+  try {
+    const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
+    return zx.decode(bmp, hint).getText();
+  } catch (e) { return ''; }
+}
+async function bacaKode(src, w, h, maks) {
+  if (det) {
+    try { const r = await det.detect(src); return r.length ? String(r[0].rawValue || '') : ''; } catch (e) { return ''; }
+  }
+  return zxingBaca(kanvasDari(src, w, h, maks || 960));
+}
+async function putar() {
+  if (!jalan) return;
+  const v = $('scanVideo');
+  if (v.readyState >= 2 && v.videoWidth) {
+    const kode = await bacaKode(v, v.videoWidth, v.videoHeight, 960);
+    if (kode && jalan) kirim('kode', {kode: kode});
+  }
+  if (jalan) setTimeout(putar, 120);
+}
+function stopKamera() {
+  jalan = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; lampuOn = false;
+  $('scanVideo').srcObject = null;
+}
+function gagal(t) {
+  stopKamera();
+  $('scanner').classList.add('mati');
+  info(t, 'gagal');
+}
+async function bukaScan() {
+  $('scanner').hidden = false;
+  $('scanner').classList.remove('mati');
+  $('scanLampu').hidden = true;
+  info('Menyiapkan kamera...');
+  try { await siapDecoder(); } catch (e) { return gagal(e.message); }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    return gagal('Kamera langsung tidak tersedia. Pakai tombol "Foto barcode".');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
+  } catch (e) {
+    return gagal(e.name === 'NotAllowedError' || e.name === 'SecurityError'
+      ? 'Izin kamera ditolak. Izinkan Kamera di pengaturan situs/aplikasi Aksa, atau pakai tombol "Foto barcode".'
+      : 'Kamera tidak bisa dibuka (' + e.name + '). Pakai tombol "Foto barcode".');
+  }
+  if ($('scanner').hidden) return stopKamera(); // ditutup selagi menunggu izin
+  const v = $('scanVideo');
+  v.srcObject = stream;
+  try { await v.play(); } catch (e) {}
+  const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {};
+  $('scanLampu').hidden = !cap.torch;
+  if (tr.applyConstraints) tr.applyConstraints({advanced: [{focusMode: 'continuous'}]}).catch(() => {});
+  info('Arahkan kamera ke barcode');
+  jalan = true; putar();
+}
+function tutup(beritahu) {
+  stopKamera();
+  $('scanner').hidden = true;
+  if (beritahu) kirim('tertutup');
+}
+$('scanTutup').onclick = () => tutup(true);
+$('scanLampu').onclick = async () => {
+  const tr = stream && stream.getVideoTracks()[0];
+  if (!tr) return;
+  lampuOn = !lampuOn;
+  try { await tr.applyConstraints({advanced: [{torch: lampuOn}]}); } catch (e) { lampuOn = false; }
+};
+$('scanFotoBtn').onclick = () => $('scanFile').click();
+$('scanFile').onchange = async function () {
+  const f = this.files[0];
+  this.value = '';
+  if (!f) return;
+  info('Membaca foto...');
+  try {
+    await siapDecoder();
+    const img = await new Promise((ok, no) => {
+      const i = new Image();
+      i.onload = () => ok(i);
+      i.onerror = () => no(new Error('Foto tidak bisa dibaca'));
+      i.src = URL.createObjectURL(f);
+    });
+    const w = img.naturalWidth, h = img.naturalHeight;
+    let kode = await bacaKode(img, w, h, 1600);
+    if (!kode && zx) kode = zxingBaca(putar90(kanvasDari(img, w, h, 1600)));
+    URL.revokeObjectURL(img.src);
+    if (kode) kirim('kode', {kode: kode});
+    else { bip(false); info('Barcode tidak terbaca. Foto lebih dekat, terang, dan fokus.', 'gagal'); }
+  } catch (e) { info(e.message, 'gagal'); }
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden && !$('scanner').hidden) tutup(true); });
+
+// pesan dari aplikasi Apps Script
+addEventListener('message', e => {
+  const d = e.data;
+  if (!d || !d.aksaScan) return;
+  if (d.aksaScan === 'buka') {
+    sumber = e.source;
+    try { e.source.postMessage({aksaScan: 'siap'}, '*'); } catch (x) {}
+    bukaScan();
+  } else if (d.aksaScan === 'info') {
+    info(d.t, d.k);
+    if (d.k === 'ok') bip(true); else if (d.k === 'gagal') bip(false);
+  } else if (d.aksaScan === 'tutup') {   // aplikasi meminta scanner ditutup (mis. barcode masuk ke isian SKU)
+    bip(true); tutup(false);
+  }
+});
 </script>
 </body>
 </html>
